@@ -169,7 +169,7 @@ import Data.Bits hiding (And, Xor, xor)
 import Data.Bits qualified (xor)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.DoubleWord (Word160(..), signedWord, unsignedWord, Int256, Word256(Word256), Word128(Word128))
+import Data.DoubleWord (signedWord, unsignedWord, Int256, Word256(Word256), Word128(Word128))
 import Data.List (sort, sortOn, find, (\\))
 import Data.Map qualified as LMap
 import Data.Map.Strict qualified as Map
@@ -524,6 +524,13 @@ readByte i buf = ReadByte i buf
 --
 -- If n is >= 32 this is the same as readWord
 readBytes :: Int -> Expr EWord -> Expr Buf -> Expr EWord
+-- Reuse the concrete byte slice directly. The general path also handles
+-- short reads, symbolic buffers, and offsets that wrap at 2^256.
+readBytes (Prelude.min 32 -> n) (Lit index) (ConcreteBuf bytes)
+  | n > 0, n <= BS.length bytes
+  , Just off <- toIntOffset index
+  , off <= BS.length bytes - n
+  = Lit (word (BS.take n (BS.drop off bytes)))
 readBytes (Prelude.min 32 -> n) idx buf
   = joinBytes [readByte (add idx (Lit . unsafeInto $ i)) buf | i <- [0 .. n - 1]]
 
@@ -2386,8 +2393,7 @@ exprToAddr _ = Nothing
 
 -- TODO: make this smarter, probably we will need to use the solver here?
 wordToAddr :: Expr EWord -> Maybe (Expr EAddr)
-wordToAddr (Lit (W256 (Word256 (Word128 _ middle) lower))) =
-  Just (LitAddr (Addr (Word160 (fromIntegral middle) lower)))
+wordToAddr (Lit w) = Just (LitAddr (truncateToAddr w))
 wordToAddr e = case (concKeccakSimpExpr e) of
   WAddr a -> Just a
   Lit a -> Just $ LitAddr (truncateToAddr a)
